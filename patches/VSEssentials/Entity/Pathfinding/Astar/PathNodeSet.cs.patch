@@ -1,0 +1,344 @@
+diff --git a/VSEssentials/Entity/Pathfinding/Astar/PathNodeSet.cs b/VSEssentials/Entity/Pathfinding/Astar/PathNodeSet.cs
+index e2e9462..6b17313 100644
+--- a/VSEssentials/Entity/Pathfinding/Astar/PathNodeSet.cs
++++ b/VSEssentials/Entity/Pathfinding/Astar/PathNodeSet.cs
+@@ -1,5 +1,6 @@
++using System;
+ using System.Collections;
+ using System.Collections.Generic;
+ 
+ #nullable disable
+ 
+@@ -8,172 +9,235 @@ namespace Vintagestory.Essentials
+     /// <summary>
+     /// A fast custom set of type PathNode, for use in the AStar algorithm
+     /// </summary>
+     public class PathNodeSet : IEnumerable<PathNode>
+     {
+-        int arraySize = 16;
+-        PathNode[][] buckets = new PathNode[4][];
+-        int[] bucketCount = new int[4];
+-        int size = 0;
++        // Stratum: indexed min-heap plus coordinate map (#472). O(log N) insert/extract;
++        // O(1) coordinate lookup. Preserves vanilla fCost then hCost tie-breaking.
++        private PathNode[] heap = new PathNode[16];
++        private int count;
++        private readonly Dictionary<long, PathNode> byCoord = new Dictionary<long, PathNode>();
+ 
+         public int Count {
+             get {
+-                return size;
++                return count;
+             }
+         }
+ 
+         public void Clear()
+         {
+-            for (int i = 0; i < 4; i++) bucketCount[i] = 0;
+-            size = 0;
++            count = 0;
++            byCoord.Clear();
+         }
+ 
+         public PathNodeSet()
+         {
+-            for (int i = 0; i < 4; i++) buckets[i] = new PathNode[arraySize];
+         }
+ 
+         /// <summary>
+         /// Return false if the set already contained this value; return true if the Add was successful
+         /// </summary>
+         public bool Add(PathNode value)
+         {
+-            int bucket = (value.Z % 2) * 2 + (value.X % 2);
+-            bucket = (bucket + 4) % 4;    // we cannot assume X and Z are both positive, could be near map edge
+-            PathNode[] set = buckets[bucket];
+-
+-            // fast search, start from the most recently added
+-            int size = bucketCount[bucket];
+-            int i = size;
+-            while (--i >= 0)
++            long key = PackCoord(value);
++            if (byCoord.ContainsKey(key))
+             {
+-                if (value.Equals(set[i])) return false;
++                return false;
+             }
+ 
+-            // now actually add the value
+-            if (size >= arraySize)
++            EnsureCapacity(count + 1);
++            value.HeapIndex = count;
++            heap[count] = value;
++            count++;
++            byCoord[key] = value;
++            SiftUp(value.HeapIndex);
++            return true;
++        }
++
++        /// <summary>
++        /// Reorder an open node after its gCost decreased (#472 / A* decrease-key).
++        /// </summary>
++        public void UpdatePriority(PathNode value)
++        {
++            if (value is null || value.HeapIndex < 0 || value.HeapIndex >= count || heap[value.HeapIndex] != value)
+             {
+-                ExpandArrays();
+-                set = buckets[bucket];  // re-establish the set because buckets[bucket] will have been changed to a new object by ExpandArrays()
++                return;
+             }
+-            // find the set element i with the next higher cost...
+-            float fCost = value.fCost;
+-            for (i = size - 1; i >= 0; i--)
+-            {
+-                if (set[i].fCost < fCost) continue;
+-                if (set[i].fCost == fCost && set[i].hCost < value.hCost) continue;   // compare the h values as a tie-breaker; if still a tie, newest will be last
+-                break;
+-            }
+-            // ...and insert this value just afterwards so that lowest cost is always last in the set.
+-            i++;
+-            int j = size;
+-            while (j > i) set[j] = set[--j];
+-            set[i] = value;
+-            size++;
+-            bucketCount[bucket] = size;
+-            this.size++;
+-            return true;
++
++            SiftUp(value.HeapIndex);
+         }
+ 
+         /// <summary>
+         /// Return the lowest fCost PathNode, removing it from the set as well
+         /// </summary>
+         public PathNode RemoveNearest()
+         {
+-            if (this.size == 0) return null;
+-            PathNode nearestNode = null;
+-            int bucketToRemoveFrom = 0;
+-
+-            // The last PathNode in each bucket should always have the lowest fCost (this is achieved by the Add() method)
+-            // So we only have to compare (maximum) four values to find the PathNode with the absolute lowest fCost
+-            for (int bucket = 0; bucket < 4; bucket++)
++            if (count == 0)
+             {
+-                int endIndex = bucketCount[bucket] - 1;
+-                if (endIndex < 0) continue;
+-                PathNode node = buckets[bucket][endIndex];
++                return null;
++            }
+ 
+-                if (nearestNode is null || node.fCost < nearestNode.fCost || (node.fCost == nearestNode.fCost && node.hCost < nearestNode.hCost))  // we have to do the null check this way around due to foibles of PathNode.Equals()
+-                {
+-                    nearestNode = node;
+-                    bucketToRemoveFrom = bucket;
+-                }
++            PathNode nearestNode = heap[0];
++            byCoord.Remove(PackCoord(nearestNode));
++
++            count--;
++            if (count > 0)
++            {
++                PathNode last = heap[count];
++                heap[0] = last;
++                last.HeapIndex = 0;
++                SiftDown(0);
+             }
+ 
+-            // now actually remove the value - easy because it is always the last one in its bucket
+-            --bucketCount[bucketToRemoveFrom];
+-            this.size--;
++            heap[count] = null;
++            nearestNode.HeapIndex = -1;
+             return nearestNode;
+         }
+ 
+ 
+         public void Remove(PathNode value)
+         {
+-            int bucket = (value.Z % 2) * 2 + (value.X % 2);
+-            bucket = (bucket + 4) % 4;    // we cannot assume X and Z are both positive, could be near map edge
+-            PathNode[] set = buckets[bucket];
+-
+-            // fast search, start from the most recently added
+-            int size = bucketCount[bucket];
+-            int i = size;
+-            while (--i >= 0)
++            if (value is null || value.HeapIndex < 0 || value.HeapIndex >= count || heap[value.HeapIndex] != value)
+             {
+-                if (value.Equals(set[i]))
+-                {
+-                    // now actually remove the value
+-                    size = --bucketCount[bucket];
+-                    while (i < size) set[i] = set[++i];
+-                    this.size--;
++                return;
++            }
+ 
+-                    break;
++            byCoord.Remove(PackCoord(value));
++            int index = value.HeapIndex;
++            count--;
++            if (index < count)
++            {
++                PathNode last = heap[count];
++                heap[index] = last;
++                last.HeapIndex = index;
++                heap[count] = null;
++                if (IsHigherPriority(last, value))
++                {
++                    SiftUp(index);
++                }
++                else
++                {
++                    SiftDown(index);
+                 }
+             }
++            else
++            {
++                heap[index] = null;
++            }
++
++            value.HeapIndex = -1;
+         }
+ 
+         public PathNode TryFindValue(PathNode value)
+         {
+-            int bucket = (value.Z % 2) * 2 + (value.X % 2);
+-            bucket = (bucket + 4) % 4;    // we cannot assume X and Z are both positive, could be near map edge
+-            PathNode[] set = buckets[bucket];
+-
+-            // fast search, start from the most recently added
+-            int size = bucketCount[bucket];
+-            int i = size;
+-            while (--i >= 0)
++            if (byCoord.TryGetValue(PackCoord(value), out PathNode existing))
+             {
+-                if (value.Equals(set[i])) return set[i];
++                return existing;
+             }
+ 
+             return null;
+         }
+ 
++        private void EnsureCapacity(int needed)
++        {
++            if (needed <= heap.Length)
++            {
++                return;
++            }
++
++            int newSize = heap.Length * 3 / 2;
++            if (newSize < needed)
++            {
++                newSize = needed;
++            }
+ 
+-        /// <summary>
+-        /// Expand the array in all buckets - not much point in having buckets of different sizes, this class doesn't take a huge amount of memory anyhow
+-        /// </summary>
+-        private void ExpandArrays()
++            PathNode[] newHeap = new PathNode[newSize];
++            Array.Copy(heap, newHeap, count);
++            heap = newHeap;
++        }
++
++        private static long PackCoord(PathNode node)
++        {
++            return HashCode.Combine(node.X, node.Y, node.Z, node.dimension);
++        }
++
++        private static bool IsHigherPriority(PathNode a, PathNode b)
++        {
++            if (a.fCost != b.fCost)
++            {
++                return a.fCost < b.fCost;
++            }
++
++            if (a.hCost != b.hCost)
++            {
++                return a.hCost < b.hCost;
++            }
++
++            return false;
++        }
++
++        private void SiftUp(int index)
++        {
++            while (index > 0)
++            {
++                int parent = (index - 1) / 2;
++                if (!IsHigherPriority(heap[index], heap[parent]))
++                {
++                    break;
++                }
++
++                Swap(index, parent);
++                index = parent;
++            }
++        }
++
++        private void SiftDown(int index)
+         {
+-            int newSize = arraySize * 3 / 2;
+-            for (int bucket = 0; bucket < 4; bucket++)
++            while (true)
+             {
+-                PathNode[] newArray = new PathNode[newSize];
+-                int size = bucketCount[bucket];
+-                PathNode[] set = buckets[bucket];
+-                for (int i = 0; i < size; i++) newArray[i] = set[i];
+-                buckets[bucket] = newArray;
++                int left = index * 2 + 1;
++                if (left >= count)
++                {
++                    break;
++                }
++
++                int best = left;
++                int right = left + 1;
++                if (right < count && IsHigherPriority(heap[right], heap[left]))
++                {
++                    best = right;
++                }
++
++                if (!IsHigherPriority(heap[best], heap[index]))
++                {
++                    break;
++                }
++
++                Swap(index, best);
++                index = best;
+             }
+-            arraySize = newSize;
++        }
++
++        private void Swap(int a, int b)
++        {
++            PathNode tmp = heap[a];
++            heap[a] = heap[b];
++            heap[b] = tmp;
++            heap[a].HeapIndex = a;
++            heap[b].HeapIndex = b;
+         }
+ 
+ 
+         public IEnumerator<PathNode> GetEnumerator()
+         {
+-            for (int bucket = 0; bucket < 4; bucket++)
+-                for (int i = 0; i < bucketCount[bucket]; i++)
+-                    yield return buckets[bucket][i];
++            for (int i = 0; i < count; i++)
++            {
++                yield return heap[i];
++            }
+         }
+ 
+         IEnumerator IEnumerable.GetEnumerator()
+         {
+             return GetEnumerator();
+         }
+     }
+-}
++}
+\ No newline at end of file
