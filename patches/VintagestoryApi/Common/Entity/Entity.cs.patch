@@ -1,5 +1,5 @@
 diff --git a/VintagestoryApi/Common/Entity/Entity.cs b/VintagestoryApi/Common/Entity/Entity.cs
-index 3a55cef..3e6a176 100644
+index 3a55cef..be22d27 100644
 --- a/VintagestoryApi/Common/Entity/Entity.cs
 +++ b/VintagestoryApi/Common/Entity/Entity.cs
 @@ -577,12 +577,16 @@ namespace Vintagestory.API.Common.Entities
@@ -21,20 +21,22 @@ index 3a55cef..3e6a176 100644
                  });
              }
  
-@@ -615,10 +619,13 @@ namespace Vintagestory.API.Common.Entities
+@@ -615,11 +619,14 @@ namespace Vintagestory.API.Common.Entities
  
              Properties.Client.DetermineLoadedShape(EntityId);
  
              if (api.Side == EnumAppSide.Server)
              {
+-                AnimManager.LoadAnimator(api, this, properties.Client.LoadedShapeForEntity, null, requirePosesOnServer, null, "head");
 +                // Stratum: the server loads entity shapes on demand, and this one is needed before the first tesselation.
 +                if (requirePosesOnServer && properties.Client.LoadedShapeForEntity == null) StratumDemandServerShape();
 +
-                 AnimManager.LoadAnimator(api, this, properties.Client.LoadedShapeForEntity, null, requirePosesOnServer, null, "head");
++                AnimManager.LoadAnimatorCached(api, this, properties.Client.LoadedShapeForEntity, null, requirePosesOnServer, null, "head");
                  AnimManager.OnServerTick(0);
              } else
              {
                  AnimManager.Init(api, this); // Fully initialized in entity.OnTesselation()
+             }
 @@ -1032,11 +1039,12 @@ namespace Vintagestory.API.Common.Entities
              else   // Serverside
              {

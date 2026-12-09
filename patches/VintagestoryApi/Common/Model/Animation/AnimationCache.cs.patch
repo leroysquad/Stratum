@@ -1,0 +1,24 @@
+diff --git a/VintagestoryApi/Common/Model/Animation/AnimationCache.cs b/VintagestoryApi/Common/Model/Animation/AnimationCache.cs
+index 6bc13e0..de437aa 100644
+--- a/VintagestoryApi/Common/Model/Animation/AnimationCache.cs
++++ b/VintagestoryApi/Common/Model/Animation/AnimationCache.cs
+@@ -74,10 +74,19 @@ namespace Vintagestory.API.Common
+             if (entityShape == null)
+             {
+                 return new NoAnimationManager();
+             }
+ 
++            // Stratum #430: do not share RootPoses across server entities. The client cache saves
++            // pose allocation, but server animators mutate matrices and attachment maps per entity.
++            if (api.Side == EnumAppSide.Server)
++            {
++                manager.Init(entity.Api, entity);
++                manager.LoadAnimator(api, entity, entityShape, copyOverAnims, requirePosesOnServer, disableElements, requireJointsForElements);
++                return manager;
++            }
++
+             string dictKey = entity.Code + "-" + entity.Properties.Client.ShapeForEntity.Base.ToString();
+ 
+             var animCache = ObjectCacheUtil.GetOrCreate(api, "animCache", () => new Dictionary<string, AnimCacheEntry>());
+ 
+             entityShape.InitForAnimations(api.Logger, entity.Properties.Client.ShapeForEntity.Base.ToString(), requireJointsForElements);
