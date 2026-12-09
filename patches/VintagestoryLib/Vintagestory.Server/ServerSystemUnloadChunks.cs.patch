@@ -1,5 +1,5 @@
 diff --git a/VintagestoryLib/Vintagestory.Server/ServerSystemUnloadChunks.cs b/VintagestoryLib/Vintagestory.Server/ServerSystemUnloadChunks.cs
-index 642722c..a933fe2 100644
+index 642722c..62f6069 100644
 --- a/VintagestoryLib/Vintagestory.Server/ServerSystemUnloadChunks.cs
 +++ b/VintagestoryLib/Vintagestory.Server/ServerSystemUnloadChunks.cs
 @@ -34,15 +34,30 @@ internal class ServerSystemUnloadChunks : ServerSystem
@@ -35,7 +35,7 @@ index 642722c..a933fe2 100644
  		this.chunkthread = chunkthread;
  		server.api.ChatCommands.GetOrCreate("chunk").BeginSubCommand("unload").WithDescription("Toggle on / off whether the server(and thus in turn the client) should unload chunks")
  			.WithAdditionalInformation("Default setting is on. This should normally be left on.")
-@@ -208,38 +223,44 @@ internal class ServerSystemUnloadChunks : ServerSystem
+@@ -208,45 +223,57 @@ internal class ServerSystemUnloadChunks : ServerSystem
  	{
  		if (dirtyMapRegions.Count <= 0)
  		{
@@ -83,10 +83,24 @@ index 642722c..a933fe2 100644
 +		list4.Clear();
  		foreach (ServerChunkWithCoord item in list)
  		{
++			byte[] serialized = item.chunk.ToBytes(ms);
  			list3.Add(new DbChunk
  			{
  				Position = item.pos,
-@@ -271,47 +292,85 @@ internal class ServerSystemUnloadChunks : ServerSystem
+-				Data = item.chunk.ToBytes(ms)
++				Data = serialized
+ 			});
++			StratumChunkMemoryConfig memCfg = StratumRuntime.Config?.Performance?.ChunkMemory;
++			if (memCfg != null && memCfg.ColdChunkCacheEnabled && server.stratumColdChunkCache != null)
++			{
++				server.stratumColdChunkCache.Put(ChunkPos.ToChunkIndex(item.pos.X, item.pos.Y, item.pos.Z, item.pos.Dimension), serialized);
++			}
+ 			item.chunk.Dispose();
+ 		}
+ 		foreach (ServerMapChunkWithCoord item2 in list2)
+ 		{
+ 			list4.Add(new DbChunk
+@@ -271,47 +298,85 @@ internal class ServerSystemUnloadChunks : ServerSystem
  		server.readyToAutoSave = true;
  	}
  
@@ -135,14 +149,14 @@ index 642722c..a933fe2 100644
 -					num++;
 -				}
 +				continue; // already being dropped by another concurrent call - skip
-+			}
+ 			}
+-			server.loadedMapChunks.TryGetValue(mapChunkUnloadCandidate, out var value);
+-			if (value != null)
 +			if (chunkthread.StratumIsColumnPinned(mapChunkUnloadCandidate))
 +			{
 +				chunkthread.StratumClearMapChunkDropping(mapChunkUnloadCandidate);
 +				continue;
- 			}
--			server.loadedMapChunks.TryGetValue(mapChunkUnloadCandidate, out var value);
--			if (value != null)
++			}
 +
 +			try
  			{
@@ -151,28 +165,26 @@ index 642722c..a933fe2 100644
 +				ServerSystemSupplyChunks.UpdateLoadedNeighboursFlags(server.WorldMap, ret.X, ret.Z);
 +				server.api.eventapi.TriggerChunkColumnUnloaded(ret.ToVec3i());
 +				for (int i = 0; i < server.WorldMap.ChunkMapSizeY; i++)
- 				{
--					list2.Add(new ServerMapChunkWithCoord
++				{
 +					ret.Y = i;
 +					long num2 = server.WorldMap.ChunkIndex3D(ret.X, i, ret.Z);
 +					ServerChunk loadedChunk = server.GetLoadedChunk(num2);
 +					if (loadedChunk != null && TryUnloadChunk(num2, ret, loadedChunk, list, server))
++					{
++						num++;
++					}
++				}
++				server.loadedMapChunks.TryGetValue(mapChunkUnloadCandidate, out var value);
++				if (value != null)
+ 				{
+-					list2.Add(new ServerMapChunkWithCoord
++					if (value.DirtyForSaving)
  					{
 -						chunkX = ret.X,
 -						chunkZ = ret.Z,
 -						index2d = mapChunkUnloadCandidate,
 -						mapchunk = value
 -					});
-+						num++;
-+					}
- 				}
--				value.DirtyForSaving = false;
--				server.loadedMapChunks.Remove(mapChunkUnloadCandidate);
-+				server.loadedMapChunks.TryGetValue(mapChunkUnloadCandidate, out var value);
-+				if (value != null)
-+				{
-+					if (value.DirtyForSaving)
-+					{
 +						list2.Add(new ServerMapChunkWithCoord
 +						{
 +							chunkX = ret.X,
@@ -183,7 +195,9 @@ index 642722c..a933fe2 100644
 +					}
 +					value.DirtyForSaving = false;
 +					server.loadedMapChunks.Remove(mapChunkUnloadCandidate);
-+				}
+ 				}
+-				value.DirtyForSaving = false;
+-				server.loadedMapChunks.Remove(mapChunkUnloadCandidate);
 +			}
 +			finally
 +			{
@@ -196,7 +210,7 @@ index 642722c..a933fe2 100644
  		lock (dirtyChunksLock)
  		{
  			dirtyUnloadedChunks.AddRange(list);
-@@ -354,132 +413,225 @@ internal class ServerSystemUnloadChunks : ServerSystem
+@@ -354,132 +419,225 @@ internal class ServerSystemUnloadChunks : ServerSystem
  			chunk.Dispose();
  		}
  		return flag;
@@ -512,7 +526,7 @@ index 642722c..a933fe2 100644
  					if (value.IsOld())
  					{
  						mapChunkUnloadCandidates.Add(mapChunkIndex);
-@@ -497,14 +649,16 @@ internal class ServerSystemUnloadChunks : ServerSystem
+@@ -497,14 +655,16 @@ internal class ServerSystemUnloadChunks : ServerSystem
  	{
  		if (server.unloadedChunks.IsEmpty)
  		{
@@ -531,7 +545,7 @@ index 642722c..a933fe2 100644
  			list2.Clear();
  			foreach (long item in list)
  			{
-@@ -545,12 +699,14 @@ internal class ServerSystemUnloadChunks : ServerSystem
+@@ -545,12 +705,14 @@ internal class ServerSystemUnloadChunks : ServerSystem
  		}
  	}
  

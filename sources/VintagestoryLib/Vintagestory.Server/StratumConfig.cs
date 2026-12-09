@@ -555,6 +555,8 @@ internal class StratumPerformanceConfig
 
 	public StratumChunkIoConfig ChunkIo { get; set; } = new StratumChunkIoConfig();
 
+	public StratumChunkMemoryConfig ChunkMemory { get; set; } = new StratumChunkMemoryConfig();
+
 	public StratumChunkPriorityConfig ChunkPriority { get; set; } = new StratumChunkPriorityConfig();
 
 	public StratumAutoSaveConfig AutoSave { get; set; } = new StratumAutoSaveConfig();
@@ -604,6 +606,7 @@ internal class StratumPerformanceConfig
 		AutoSave ??= new StratumAutoSaveConfig();
 		BlockTicks ??= new StratumBlockTickConfig();
 		ChunkIo ??= new StratumChunkIoConfig();
+		ChunkMemory ??= new StratumChunkMemoryConfig();
 		ChunkPriority ??= new StratumChunkPriorityConfig();
 		Timings ??= new StratumTimingsConfig();
 		InventoryFlush ??= new StratumInventoryFlushConfig();
@@ -634,6 +637,7 @@ internal class StratumPerformanceConfig
 		AutoSave.EnsureSane();
 		BlockTicks.EnsureSane();
 		ChunkIo.EnsureSane();
+		ChunkMemory.EnsureSane();
 		ChunkPriority.EnsureSane();
 		Timings.EnsureSane();
 		InventoryFlush.EnsureSane();
@@ -1531,6 +1535,27 @@ internal class StratumAutoSaveConfig
 // reads here are isolated from writes performed via the existing single write-connection in
 // SQLiteDbConnectionv2. Disabled by default; opt in once you've measured chunk I/O time in
 // /stratum perf.
+// Hot/cold chunk memory (#318): tighter player proximity for packing and optional LRU of
+// serialized payloads across unload/reload without retaining ChunkData on the heap.
+internal class StratumChunkMemoryConfig
+{
+	// Chebyshev radius (chunk coords) around each playing client where chunks stay unpacked.
+	public int CompressExclusionRadiusChunks { get; set; } = 2;
+
+	public bool ColdChunkCacheEnabled { get; set; } = true;
+
+	public int ColdChunkCacheMaxEntries { get; set; } = 8192;
+
+	public int ColdChunkCacheMaxMegabytes { get; set; } = 384;
+
+	public void EnsureSane()
+	{
+		CompressExclusionRadiusChunks = Math.Min(32, Math.Max(0, CompressExclusionRadiusChunks));
+		ColdChunkCacheMaxEntries = Math.Min(1_000_000, Math.Max(256, ColdChunkCacheMaxEntries));
+		ColdChunkCacheMaxMegabytes = Math.Min(16_384, Math.Max(16, ColdChunkCacheMaxMegabytes));
+	}
+}
+
 internal class StratumChunkIoConfig
 {
 	public bool Enabled { get; set; } = false;

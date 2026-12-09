@@ -1,5 +1,5 @@
 diff --git a/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs b/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
-index 159b06c..1f0888d 100644
+index 159b06c..c31b472 100644
 --- a/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
 +++ b/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
 @@ -1,139 +1,1076 @@
@@ -744,7 +744,7 @@ index 159b06c..1f0888d 100644
 +					// can dispatch, stop iterating the remainder of the queue
 +					if (!AnyWorkerStageFree()) break;
 +				}
- 			}
++			}
 +			catch (InvalidOperationException) when (!readyTasksQueue.IsAddingCompleted)
 +			{
 +				// Collection was modified during iteration - normal, will retry next tick
@@ -858,13 +858,13 @@ index 159b06c..1f0888d 100644
 +					Volatile.Write(ref request.dispatchClaimed, 0);
 +					SignalDispatcher(); // wake the dispatcher
 +				}
-+			}
-+		}
+ 			}
+ 		}
 +
 +		// Release thread-local generation resources
 +		BlockAccessorWorldGen.ThreadDispose();
-+	}
-+
+ 	}
+ 
 +
 +	/// <summary>
 +	/// Stratum: Builds a priority list of chunks sorted by proximity to players.
@@ -950,12 +950,12 @@ index 159b06c..1f0888d 100644
 +		while (stratumTopKHeap.Count > 0)
 +		{
 +			target.Add(stratumTopKHeap.Dequeue());
- 		}
++		}
 +		target.Reverse(); // Now nearest to farthest
 +
 +		return PublishPriorityList(target);
- 	}
- 
++	}
++
 +
 +	/// <summary>
 +	/// Publishes the freshly built priority list for the dispatcher and
@@ -1533,19 +1533,16 @@ index 159b06c..1f0888d 100644
 +		// Check if generation is possible (neighbours ready, stage hasn't reached target)
  		bool num = CanGenerateChunkColumn(chunkRequest);
  		if (num)
- 		{
-+			// Execute the current generation stage
- 			PopulateChunk(chunkRequest);
- 		}
-+
-+		// If no additional threads or generation is not possible — requeue
- 		if (!num || chunkthread.additionalWorldGenThreadsCount == 0)
- 		{
- 			chunkRequest.FlagToRequeue();
- 		}
- 		return num;
- 	}
- 
+-		{
+-			PopulateChunk(chunkRequest);
+-		}
+-		if (!num || chunkthread.additionalWorldGenThreadsCount == 0)
+-		{
+-			chunkRequest.FlagToRequeue();
+-		}
+-		return num;
+-	}
+-
 -	public int GenerateChunkColumns_OnSeparateThread(int stageStart, int stageEnd)
 -	{
 -		ChunkColumnLoadRequest chunkColumnLoadRequest = null;
@@ -1577,15 +1574,24 @@ index 159b06c..1f0888d 100644
 -					requestedChunkColumn.FlagToRequeue();
 -				}
 -			}
--		}
++		{
++			// Execute the current generation stage
++			PopulateChunk(chunkRequest);
+ 		}
 -		if (chunkColumnLoadRequest != null)
--		{
++
++		// If no additional threads or generation is not possible — requeue
++		if (!num || chunkthread.additionalWorldGenThreadsCount == 0)
+ 		{
 -			PopulateChunk(chunkColumnLoadRequest);
 -			return 1;
--		}
++			chunkRequest.FlagToRequeue();
+ 		}
 -		return 0;
--	}
++		return num;
+ 	}
  
++
 +
 +
 +	/// <summary>
@@ -2076,7 +2082,7 @@ index 159b06c..1f0888d 100644
  			for (int j = 0; j < Cardinal.ALL.Length; j++)
  			{
  				Cardinal cardinal = Cardinal.ALL[j];
-@@ -918,47 +2108,111 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -918,47 +2108,129 @@ internal class ServerSystemSupplyChunks : ServerSystem
  					}
  					chunkRequest.NeighbourTerrainHeight[j] = serverMapChunk.WorldGenTerrainHeightMap;
  				}
@@ -2094,6 +2100,24 @@ index 159b06c..1f0888d 100644
  		chunkRequest.CurrentIncompletePass = EnumWorldGenPass.Terrain;
  	}
  
++	private byte[] StratumTryLoadSerializedChunk(int cx, int cy, int cz, int dim, StratumChunkReadPool readPool)
++	{
++		ulong chunkIndex = ChunkPos.ToChunkIndex(cx, cy, cz, dim);
++		StratumChunkMemoryConfig memCfg = StratumRuntime.Config?.Performance?.ChunkMemory;
++		if (memCfg != null && memCfg.ColdChunkCacheEnabled && server.stratumColdChunkCache != null)
++		{
++			if (server.stratumColdChunkCache.TryGet(chunkIndex, out byte[] cached))
++			{
++				return cached;
++			}
++		}
++		if (readPool != null && readPool.IsOpen)
++		{
++			return readPool.GetChunkBytes(chunkIndex);
++		}
++		return chunkthread.gameDatabase.GetChunk(cx, cy, cz, dim);
++	}
++
 +	/// <summary>
 +	/// Attempts to load a chunk column from the database.
 +	/// Supports parallel loading via StratumChunkReadPool.
@@ -2135,7 +2159,7 @@ index 159b06c..1f0888d 100644
 +				new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = maxDop },
 +				i =>
 +				{
-+					rawChunks[i] = pool.GetChunkBytes(Vintagestory.Common.Database.ChunkPos.ToChunkIndex(cx, i, cz, dim));
++					rawChunks[i] = StratumTryLoadSerializedChunk(cx, i, cz, dim, pool);
 +				});
 +
 +			// Deserialize the loaded bytes
@@ -2170,7 +2194,7 @@ index 159b06c..1f0888d 100644
 +			for (int i = 0; i < chunkMapSizeY; i++)
  			{
 -				if (server.Config.RegenerateCorruptChunks || server.Config.RepairMode)
-+				byte[] chunk = chunkthread.gameDatabase.GetChunk(chunkRequest.chunkX, i, chunkRequest.chunkZ, chunkRequest.dimension);
++				byte[] chunk = StratumTryLoadSerializedChunk(chunkRequest.chunkX, i, chunkRequest.chunkZ, chunkRequest.dimension, null);
 +				if (chunk == null)
  				{
 -					array[i] = ServerChunk.CreateNew(server.serverChunkDataPool);
@@ -2204,7 +2228,7 @@ index 159b06c..1f0888d 100644
  			foreach (ServerChunk serverChunk in array)
  			{
  				if (serverChunk != null)
-@@ -967,10 +2221,12 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -967,10 +2239,12 @@ internal class ServerSystemSupplyChunks : ServerSystem
  					serverChunk.MarkModified();
  					serverChunk.TryPackAndCommit();
  				}
@@ -2217,7 +2241,7 @@ index 159b06c..1f0888d 100644
  			ServerMain.Logger.Error("Loaded some but not all chunks of a column? Discarding whole column.");
  			return null;
  		}
-@@ -979,18 +2235,22 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -979,18 +2253,22 @@ internal class ServerSystemSupplyChunks : ServerSystem
  			return null;
  		}
  		return array;
@@ -2240,7 +2264,7 @@ index 159b06c..1f0888d 100644
  					serverMapChunk.YMax = (ushort)(server.SaveGameData.MapSizeY - 1);
  				}
  				return serverMapChunk;
-@@ -1011,10 +2271,13 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1011,10 +2289,13 @@ internal class ServerSystemSupplyChunks : ServerSystem
  			}
  		}
  		return null;
@@ -2254,7 +2278,7 @@ index 159b06c..1f0888d 100644
  		byte[] mapRegion = chunkthread.gameDatabase.GetMapRegion(regionX, regionZ);
  		try
  		{
-@@ -1035,14 +2298,33 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1035,14 +2316,33 @@ internal class ServerSystemSupplyChunks : ServerSystem
  			throw;
  		}
  		return null;
@@ -2288,7 +2312,7 @@ index 159b06c..1f0888d 100644
  			storyChunkSpawnEvents = new string[15]
  			{
  				Lang.Get("...the carved mountains"),
-@@ -1060,23 +2342,27 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1060,23 +2360,27 @@ internal class ServerSystemSupplyChunks : ServerSystem
  				Lang.Get("...a misty sunrise"),
  				Lang.Get("...dew drops on a blade of grass"),
  				Lang.Get("...a soft breeze")
@@ -2316,7 +2340,7 @@ index 159b06c..1f0888d 100644
  					double value = random.NextDouble() * 6.2831854820251465;
  					double num7 = num6 * GameMath.Sin(value);
  					double num8 = num6 * GameMath.Cos(value);
-@@ -1096,10 +2382,11 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1096,10 +2400,11 @@ internal class ServerSystemSupplyChunks : ServerSystem
  					server.api.Logger.Notification("Trying another spawn location ({0}/{1})...", i + 2, num3);
  				}
  			}
@@ -2328,7 +2352,7 @@ index 159b06c..1f0888d 100644
  				if (!server.blockAccessor.GetBlock(blockPos).SideSolid[BlockFacing.UP.Index])
  				{
  					server.blockAccessor.SetBlock(server.blockAccessor.GetBlock(new AssetLocation("planks-oak-we")).Id, blockPos);
-@@ -1107,13 +2394,16 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1107,13 +2412,16 @@ internal class ServerSystemSupplyChunks : ServerSystem
  				blockPos.Y++;
  			}
  		}
@@ -2345,7 +2369,7 @@ index 159b06c..1f0888d 100644
  			x = blockPos.X,
  			y = blockPos.Y,
  			z = blockPos.Z
-@@ -1123,10 +2413,14 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1123,10 +2431,14 @@ internal class ServerSystemSupplyChunks : ServerSystem
  			server.mapMiddleSpawnPos.y = null;
  		}
  		server.api.Logger.VerboseDebug("Done spawn chunk");
@@ -2360,7 +2384,7 @@ index 159b06c..1f0888d 100644
  		int num = 60;
  		int num2 = 0;
  		int num3 = 0;
-@@ -1137,36 +2431,47 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1137,36 +2449,47 @@ internal class ServerSystemSupplyChunks : ServerSystem
  		{
  			num4 = GameMath.Clamp(num2 + pos.X, 0, server.WorldMap.MapSizeX - 1);
  			num6 = GameMath.Clamp(num3 + pos.Z, 0, server.WorldMap.MapSizeZ - 1);
@@ -2409,7 +2433,7 @@ index 159b06c..1f0888d 100644
  		{
  			for (int k = -num2; k <= num2; k++)
  			{
-@@ -1174,18 +2479,22 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1174,18 +2497,22 @@ internal class ServerSystemSupplyChunks : ServerSystem
  				{
  					long index2d = server.WorldMap.MapChunkIndex2D(x + j, y + k);
  					int regionX = (x + j) / MagicNum.ChunkRegionSizeInChunks;
@@ -2433,7 +2457,7 @@ index 159b06c..1f0888d 100644
  					};
  					chunkColumnLoadRequest.MapChunk = mapChunk;
  					GenerateNewChunkColumn(mapChunk, chunkColumnLoadRequest);
-@@ -1196,10 +2505,16 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1196,14 +2523,20 @@ internal class ServerSystemSupplyChunks : ServerSystem
  						chunkthread.peekingChunkColumns.Enqueue(chunkColumnLoadRequest);
  					}
  				}
@@ -2452,7 +2476,11 @@ index 159b06c..1f0888d 100644
 -			num4 = num - i;
 +			num4 = num - StratumWorldGenStages.ToVanilla(i);
  			for (int l = -num4; l <= num4; l++)
-@@ -1212,10 +2527,12 @@ internal class ServerSystemSupplyChunks : ServerSystem
+ 			{
+ 				for (int m = -num4; m <= num4; m++)
+ 				{
+ 					if (server.WorldMap.IsValidChunkPos(l + x, 0, m + y))
+@@ -1212,10 +2545,12 @@ internal class ServerSystemSupplyChunks : ServerSystem
  						runGenerators(chunkRequest, i);
  					}
  				}
@@ -2465,7 +2493,7 @@ index 159b06c..1f0888d 100644
  		{
  			for (int n = -num2; n <= num2; n++)
  			{
-@@ -1232,61 +2549,112 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1232,61 +2567,112 @@ internal class ServerSystemSupplyChunks : ServerSystem
  						dictionary2[key] = chunks;
  					}
  				}
@@ -2580,7 +2608,7 @@ index 159b06c..1f0888d 100644
  				millisecondsSinceStart = server.totalUnpausedTime.ElapsedMilliseconds;
  				float num4 = 100f * ((float)server.loadedChunks.Count / (float)server.WorldMap.ChunkMapSizeY - (float)num) / (float)num2;
  				ServerMain.Logger.Event(num4.ToString("0.#") + "% ({0} in queue)", chunkthread.requestedChunkColumns.Count);
-@@ -1298,58 +2666,146 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1298,58 +2684,146 @@ internal class ServerSystemSupplyChunks : ServerSystem
  				{
  					ServerMain.Logger.StoryEvent("...");
  				}
@@ -2731,7 +2759,7 @@ index 159b06c..1f0888d 100644
  				if (chunkRequest.CurrentIncompletePass == EnumWorldGenPass.Terrain)
  				{
  					ushort sunLight = (ushort)server.sunBrightness;
-@@ -1359,32 +2815,67 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1359,126 +2833,227 @@ internal class ServerSystemSupplyChunks : ServerSystem
  					}
  				}
  			}
@@ -2800,18 +2828,46 @@ index 159b06c..1f0888d 100644
  		{
  			return;
  		}
- 		for (int i = 0; i < list.Count; i++)
-@@ -1396,89 +2887,139 @@ internal class ServerSystemSupplyChunks : ServerSystem
- 			catch (Exception ex)
+-		for (int i = 0; i < list.Count; i++)
++		// Stratum: keep public Terrain generator calls on the serial fallback thread.
++		bool stratumSerialTerrain = forPass == StratumWorldGenStages.Terrain && StratumWorldgenCompat.TerrainRequiresSerialFallback;
++		if (stratumSerialTerrain)
+ 		{
+-			try
+-			{
+-				list[i](chunkRequest);
+-			}
+-			catch (Exception ex)
++			StratumTerrainSplit.SerialTerrainStageActive = true;
++		}
++		try
++		{
++			for (int i = 0; i < list.Count; i++)
  			{
- 				ServerMain.Logger.Worldgen("An error was thrown in pass {5} when generating chunk column X={0},Z={1} in world '{3}' with seed {4}\nException {2}\n\n", chunkRequest.chunkX, chunkRequest.chunkZ, ex, server.SaveGameData.WorldName, server.SaveGameData.Seed, chunkRequest.CurrentIncompletePass.ToString());
- 				if (chunkRequest.CurrentIncompletePass <= EnumWorldGenPass.Terrain)
+-				ServerMain.Logger.Worldgen("An error was thrown in pass {5} when generating chunk column X={0},Z={1} in world '{3}' with seed {4}\nException {2}\n\n", chunkRequest.chunkX, chunkRequest.chunkZ, ex, server.SaveGameData.WorldName, server.SaveGameData.Seed, chunkRequest.CurrentIncompletePass.ToString());
+-				if (chunkRequest.CurrentIncompletePass <= EnumWorldGenPass.Terrain)
++				try
  				{
 -					break;
-+					break; // Critical error at an early stage — abort
++					list[i](chunkRequest);
++				}
++				catch (Exception ex)
++				{
++					ServerMain.Logger.Worldgen("An error was thrown in pass {5} when generating chunk column X={0},Z={1} in world '{3}' with seed {4}\nException {2}\n\n", chunkRequest.chunkX, chunkRequest.chunkZ, ex, server.SaveGameData.WorldName, server.SaveGameData.Seed, chunkRequest.CurrentIncompletePass.ToString());
++					if (chunkRequest.CurrentIncompletePass <= EnumWorldGenPass.Terrain)
++					{
++						break; // Critical error at an early stage — abort
++					}
  				}
  			}
  		}
++		finally
++		{
++			if (stratumSerialTerrain)
++			{
++				StratumTerrainSplit.SerialTerrainStageActive = false;
++			}
++		}
 +		}
 +		finally
 +		{
@@ -2958,7 +3014,7 @@ index 159b06c..1f0888d 100644
  			chunkthread.requestedChunkColumns.Enqueue(curRequest);
  			return true;
  		}
-@@ -1490,13 +3031,19 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1490,13 +3065,19 @@ internal class ServerSystemSupplyChunks : ServerSystem
  				ServerMain.Logger.VerboseDebug("Un-pausing all worldgen threads.");
  			}
  		}
@@ -2978,7 +3034,7 @@ index 159b06c..1f0888d 100644
  			if (requestedChunkColumn != null && !requestedChunkColumn.Disposed)
  			{
  				server.loadedMapChunks.Remove(requestedChunkColumn.mapIndex2d);
-@@ -1505,104 +3052,181 @@ internal class ServerSystemSupplyChunks : ServerSystem
+@@ -1505,104 +3086,181 @@ internal class ServerSystemSupplyChunks : ServerSystem
  		}
  		chunkthread.requestedChunkColumns.Clear();
  		ServerMain.Logger.VerboseDebug("Incomplete chunks stored and wiped.");
@@ -3198,55 +3254,3 @@ index 159b06c..1f0888d 100644
 +		}
  	}
  }
-diff --git a/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs b/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
---- a/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
-+++ b/VintagestoryLib/Vintagestory.Server/ServerSystemSupplyChunks.cs
-@@ -2878,19 +2878,35 @@
- 		{
- 			return;
- 		}
--		for (int i = 0; i < list.Count; i++)
--		{
--			try
--			{
--				list[i](chunkRequest);
--			}
--			catch (Exception ex)
--			{
--				ServerMain.Logger.Worldgen("An error was thrown in pass {5} when generating chunk column X={0},Z={1} in world '{3}' with seed {4}\nException {2}\n\n", chunkRequest.chunkX, chunkRequest.chunkZ, ex, server.SaveGameData.WorldName, server.SaveGameData.Seed, chunkRequest.CurrentIncompletePass.ToString());
--				if (chunkRequest.CurrentIncompletePass <= EnumWorldGenPass.Terrain)
--				{
--					break; // Critical error at an early stage — abort
--				}
-+		// Stratum: keep public Terrain generator calls on the serial fallback thread.
-+		bool stratumSerialTerrain = forPass == StratumWorldGenStages.Terrain && StratumWorldgenCompat.TerrainRequiresSerialFallback;
-+		if (stratumSerialTerrain)
-+		{
-+			StratumTerrainSplit.SerialTerrainStageActive = true;
-+		}
-+		try
-+		{
-+			for (int i = 0; i < list.Count; i++)
-+			{
-+				try
-+				{
-+					list[i](chunkRequest);
-+				}
-+				catch (Exception ex)
-+				{
-+					ServerMain.Logger.Worldgen("An error was thrown in pass {5} when generating chunk column X={0},Z={1} in world '{3}' with seed {4}\nException {2}\n\n", chunkRequest.chunkX, chunkRequest.chunkZ, ex, server.SaveGameData.WorldName, server.SaveGameData.Seed, chunkRequest.CurrentIncompletePass.ToString());
-+					if (chunkRequest.CurrentIncompletePass <= EnumWorldGenPass.Terrain)
-+					{
-+						break; // Critical error at an early stage — abort
-+					}
-+				}
-+			}
-+		}
-+		finally
-+		{
-+			if (stratumSerialTerrain)
-+			{
-+				StratumTerrainSplit.SerialTerrainStageActive = false;
- 			}
- 		}
- 		}

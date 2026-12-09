@@ -556,6 +556,12 @@ internal class CmdStratum
 		output.Append(StratumCommandText.Row("Queued", "fastChunk=" + server.fastChunkQueue.Count + " requestedColumns=" + server.ChunkColumnRequested.Count + " simpleLoads=" + server.simpleLoadRequests.Count));
 		output.Append(StratumCommandText.Row("Client sent caches", "chunks=" + sentChunks + " mapChunks=" + sentMapChunks));
 		output.Append(StratumCommandText.Row("Budgets", "send=" + (StratumRuntime.Config.Performance.ChunkSending.Enabled ? "on" : "off") + " generation=" + (StratumRuntime.Config.Performance.ChunkGeneration.Enabled ? "on" : "off")));
+		StratumColdChunkCache cache = server.stratumColdChunkCache;
+		if (cache != null)
+		{
+			StratumColdChunkCacheSnapshot snap = cache.Snapshot();
+			output.Append(StratumCommandText.Row("Cold cache", "entries=" + snap.Entries + " bytes=" + snap.Bytes + " hits=" + snap.Hits + " misses=" + snap.Misses));
+		}
 		return TextCommandResult.Success(output.ToString());
 	}
 
