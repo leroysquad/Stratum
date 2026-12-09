@@ -1,5 +1,5 @@
 diff --git a/VintagestoryLib/Vintagestory.Server/ServerSystemCompressChunks.cs b/VintagestoryLib/Vintagestory.Server/ServerSystemCompressChunks.cs
-index a8590af..dd18d42 100644
+index a8590af..411b84e 100644
 --- a/VintagestoryLib/Vintagestory.Server/ServerSystemCompressChunks.cs
 +++ b/VintagestoryLib/Vintagestory.Server/ServerSystemCompressChunks.cs
 @@ -20,10 +20,12 @@ internal class ServerSystemCompressChunks(ServerMain server) : ServerSystem(serv
@@ -29,3 +29,25 @@ index a8590af..dd18d42 100644
  			foreach (int clientId in clientIds)
  			{
  				if (server.Clients.TryGetValue(clientId, out var value) && value.State == EnumClientState.Playing)
+@@ -90,18 +93,13 @@ internal class ServerSystemCompressChunks(ServerMain server) : ServerSystem(serv
+ 						}
+ 						bool flag = false;
+ 						ChunkPos chunkPos = server.WorldMap.ChunkPosFromChunkIndex3D(loadedChunk.Key);
+ 						if (!loadedChunk.Value.Empty && chunkPos.Dimension == 0)
+ 						{
+-							foreach (BlockPos item in list)
+-							{
+-								if (Math.Abs(item.X - chunkPos.X) < 2 || Math.Abs(item.Z - chunkPos.Z) < 2)
+-								{
+-									flag = true;
+-									break;
+-								}
+-							}
++							StratumChunkMemoryConfig memCfg = StratumRuntime.Config?.Performance?.ChunkMemory;
++							int radius = memCfg?.CompressExclusionRadiusChunks ?? 2;
++							flag = StratumChunkMemoryPolicy.ShouldKeepChunkUncompressed(chunkPos, list, radius);
+ 						}
+ 						if (!flag)
+ 						{
+ 							compactableChunks.Enqueue(loadedChunk.Key);
+ 						}
