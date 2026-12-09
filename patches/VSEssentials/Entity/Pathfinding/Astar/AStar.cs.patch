@@ -1,8 +1,8 @@
 diff --git a/VSEssentials/Entity/Pathfinding/Astar/AStar.cs b/VSEssentials/Entity/Pathfinding/Astar/AStar.cs
-index c3fe425..ebcdac1 100644
+index c3fe425..78fb288 100644
 --- a/VSEssentials/Entity/Pathfinding/Astar/AStar.cs
 +++ b/VSEssentials/Entity/Pathfinding/Astar/AStar.cs
-@@ -21,10 +21,78 @@ namespace Vintagestory.Essentials
+@@ -21,10 +21,123 @@ namespace Vintagestory.Essentials
          public double centerOffsetZ = 0.5;
          public EnumAICreatureType creatureType;
  
@@ -12,6 +12,15 @@ index c3fe425..ebcdac1 100644
 +        // Reset at search start. Nodes in returned path are valid until the next search.
 +        private PathNode[] stratumNodePool = new PathNode[4096];
 +        private int stratumNodePoolIndex;
++        private readonly PathNode stratumNeighborProbe = new PathNode(new BlockPos(0, 0, 0));
++        private readonly Dictionary<long, StratumTraverseCacheEntry> stratumTraverseCache = new Dictionary<long, StratumTraverseCacheEntry>();
++
++        private struct StratumTraverseCacheEntry
++        {
++            public int ResolvedY;
++            public float ExtraCost;
++            public bool Traversable;
++        }
 +
 +        private PathNode StratumRentNode(PathNode parent, Cardinal card)
 +        {
@@ -32,7 +41,7 @@ index c3fe425..ebcdac1 100644
 +                    node.hCost = 0;
 +                    node.Parent = null;
 +                    node.pathLength = 0;
-+                    node.HeapIndex = 0;
++                    node.HeapIndex = -1;
 +                    node.Action = EnumTraverseAction.Walk;
 +                }
 +                stratumNodePoolIndex++;
@@ -40,6 +49,37 @@ index c3fe425..ebcdac1 100644
 +            else
 +            {
 +                node = new PathNode(parent, card);
++            }
++            return node;
++        }
++
++        private PathNode StratumRentNode(PathNode template)
++        {
++            PathNode node;
++            if (stratumNodePoolIndex < stratumNodePool.Length)
++            {
++                node = stratumNodePool[stratumNodePoolIndex];
++                if (node == null)
++                {
++                    node = new PathNode(template);
++                    stratumNodePool[stratumNodePoolIndex] = node;
++                }
++                else
++                {
++                    node.Set(template.X, template.Y, template.Z);
++                    node.dimension = template.dimension;
++                    node.gCost = 0;
++                    node.hCost = 0;
++                    node.Parent = null;
++                    node.pathLength = 0;
++                    node.HeapIndex = -1;
++                    node.Action = EnumTraverseAction.Walk;
++                }
++                stratumNodePoolIndex++;
++            }
++            else
++            {
++                node = new PathNode(template);
 +            }
 +            return node;
 +        }
@@ -63,7 +103,7 @@ index c3fe425..ebcdac1 100644
 +                    node.hCost = 0;
 +                    node.Parent = null;
 +                    node.pathLength = 0;
-+                    node.HeapIndex = 0;
++                    node.HeapIndex = -1;
 +                    node.Action = EnumTraverseAction.Walk;
 +                }
 +                stratumNodePoolIndex++;
@@ -74,6 +114,11 @@ index c3fe425..ebcdac1 100644
 +            }
 +            return node;
 +        }
++
++        private static long StratumTraverseCacheKey(PathNode node, int cardinalIndex)
++        {
++            return HashCode.Combine(node.dimension, node.X, node.Y, node.Z, cardinalIndex);
++        }
 +        // Stratum end
 +
          public AStar(ICoreServerAPI api)
@@ -81,7 +126,7 @@ index c3fe425..ebcdac1 100644
              this.api = api;
              collTester = new CollisionTester();
              blockAccess = api.World.GetCachingBlockAccessor(true, true);
-@@ -73,12 +141,13 @@ namespace Vintagestory.Essentials
+@@ -73,17 +186,19 @@ namespace Vintagestory.Essentials
              centerOffsetX = 0.3 + api.World.Rand.NextDouble() * 0.4;
              centerOffsetZ = 0.3 + api.World.Rand.NextDouble() * 0.4;
  
@@ -97,16 +142,115 @@ index c3fe425..ebcdac1 100644
  
              openSet.Clear();
              closedSet.Clear();
-@@ -112,11 +181,11 @@ namespace Vintagestory.Essentials
++            stratumTraverseCache.Clear(); // Stratum: per-search traversability cache (#471)
+ 
+             openSet.Add(startNode);
+ 
+             while (openSet.Count > 0)
+             {
+@@ -111,36 +226,48 @@ namespace Vintagestory.Essentials
+                 }
  
                  for (int i = 0; i < Cardinal.ALL.Length; i++)
                  {
                      Cardinal card = Cardinal.ALL[i];
++                    stratumNeighborProbe.Set(nearestNode.X + card.Normali.X, nearestNode.Y + card.Normali.Y, nearestNode.Z + card.Normali.Z);
++                    stratumNeighborProbe.dimension = nearestNode.dimension;
  
 -                    PathNode neighbourNode = new PathNode(nearestNode, card);
-+                    PathNode neighbourNode = StratumRentNode(nearestNode, card); // Stratum: pooled
++                    if (closedSet.Contains(stratumNeighborProbe))
++                    {
++                        continue;
++                    }
  
                      float extraCost = 0;
-                     PathNode existingNeighbourNode = openSet.TryFindValue(neighbourNode);
+-                    PathNode existingNeighbourNode = openSet.TryFindValue(neighbourNode);
++                    PathNode existingNeighbourNode = openSet.TryFindValue(stratumNeighborProbe);
                      if (!(existingNeighbourNode is null))   // we have to do a null check using "is null" due to foibles in PathNode.Equals()
                      {
+                         // if it is already in openSet, update the gCost and parent if this nearestNode gives a shorter route to it
+-                        float baseCostToNeighbour = nearestNode.gCost + nearestNode.distanceTo(neighbourNode);
++                        float baseCostToNeighbour = nearestNode.gCost + nearestNode.distanceTo(existingNeighbourNode);
+                         if (existingNeighbourNode.gCost > baseCostToNeighbour + 0.0001f)
+                         {
+-                            if (traversable(neighbourNode, stepHeight, maxFallHeight, entityCollBox, card, ref extraCost) && existingNeighbourNode.gCost > baseCostToNeighbour + extraCost + 0.0001f)
++                            if (traversable(existingNeighbourNode, stepHeight, maxFallHeight, entityCollBox, card, i, ref extraCost) && existingNeighbourNode.gCost > baseCostToNeighbour + extraCost + 0.0001f)
+                             {
++                                float oldFCost = existingNeighbourNode.fCost;
+                                 UpdateNode(nearestNode, existingNeighbourNode, extraCost);
++                                if (existingNeighbourNode.fCost + 0.0001f < oldFCost)
++                                {
++                                    openSet.UpdatePriority(existingNeighbourNode);
++                                }
+                             }
+                         }
+                     }
+-                    else if (!closedSet.Contains(neighbourNode))
++                    else
+                     {
+-                        if (traversable(neighbourNode, stepHeight, maxFallHeight, entityCollBox, card, ref extraCost))
++                        if (!traversable(stratumNeighborProbe, stepHeight, maxFallHeight, entityCollBox, card, i, ref extraCost))
+                         {
+-                            UpdateNode(nearestNode, neighbourNode, extraCost);
+-                            
+-                            neighbourNode.hCost = modeMinFleeDistance > 0 ? 1 + modeMinFleeDistance - neighbourNode.distanceTo(targetNode) : neighbourNode.distanceTo(targetNode);
+-                            openSet.Add(neighbourNode);
++                            continue;
+                         }
++
++                        PathNode neighbourNode = StratumRentNode(stratumNeighborProbe); // Stratum: allocate only for open candidates
++                        UpdateNode(nearestNode, neighbourNode, extraCost);
++                        neighbourNode.hCost = modeMinFleeDistance > 0 ? 1 + modeMinFleeDistance - neighbourNode.distanceTo(targetNode) : neighbourNode.distanceTo(targetNode);
++                        openSet.Add(neighbourNode);
+                     }
+                 }
+             }
+ 
+             return null;
+@@ -162,11 +289,45 @@ namespace Vintagestory.Essentials
+ 
+         protected readonly Vec3d tmpVec = new Vec3d();
+         protected readonly BlockPos tmpPos = new BlockPos(API.Config.Dimensions.WillSetLater);
+         protected Cuboidd tmpCub = new Cuboidd();
+ 
+-        protected bool traversable(PathNode node, float stepHeight, int maxFallHeight, Cuboidf entityCollBox, Cardinal fromDir, ref float extraCost)
++        protected bool traversable(PathNode node, float stepHeight, int maxFallHeight, Cuboidf entityCollBox, Cardinal fromDir, int cardinalIndex, ref float extraCost)
++        {
++            long cacheKey = StratumTraverseCacheKey(node, cardinalIndex);
++            if (stratumTraverseCache.TryGetValue(cacheKey, out StratumTraverseCacheEntry cached))
++            {
++                extraCost = cached.ExtraCost;
++                node.Y = cached.ResolvedY;
++                return cached.Traversable;
++            }
++
++            int entryY = node.Y;
++            float entryExtraCost = extraCost;
++            bool ok = StratumTraversableCore(node, stepHeight, maxFallHeight, entityCollBox, fromDir, ref extraCost);
++            if (!ok)
++            {
++                node.Y = entryY;
++                extraCost = entryExtraCost;
++            }
++
++            stratumTraverseCache[cacheKey] = new StratumTraverseCacheEntry
++            {
++                ResolvedY = ok ? node.Y : entryY,
++                ExtraCost = extraCost,
++                Traversable = ok
++            };
++            if (!ok)
++            {
++                node.Y = entryY;
++                extraCost = entryExtraCost;
++            }
++
++            return ok;
++        }
++
++        private bool StratumTraversableCore(PathNode node, float stepHeight, int maxFallHeight, Cuboidf entityCollBox, Cardinal fromDir, ref float extraCost)
+         {
+             tmpVec.Set(node.X + centerOffsetX, node.Y, node.Z + centerOffsetZ);
+             tmpPos.dimension = node.dimension;
+             Block block;
+ 
